@@ -28,6 +28,7 @@ import { loadWindowState, normalizeWindowState, saveWindowState, type WindowBoun
 import { browserSkillStatus, resolveBrowserSkillExecutable, installBrowserSkillPackage } from "./browser-skill";
 import { buildAiWorkerEnvironment } from "./ai/worker-environment";
 import { windowAppearance, windowsTitleBarOverlay } from "./window-appearance";
+import { registerWindowNavigationGuards, resolveDevServerUrl } from "./window-navigation";
 import { prepareWindowPreload } from "./window-preload";
 import { buildAppPaths, ensureAppPaths, getAppPaths, resolveSkillStoreRoot, type AppPaths } from "./paths/app-paths-service";
 import { ensureClaudeAgentLink, ensureClaudeSkillAliases } from "./paths/claude-agent-link";
@@ -361,10 +362,12 @@ function resolveAiStateRoot(): string {
 function restartAiWorker(): void {
   aiWorker?.close();
   aiWorker = null;
+  productService?.dispose();
   productService = null;
   productServiceRoot = "";
   projectService = null;
   projectServiceRoot = "";
+  openmindFileSearch?.dispose();
   openmindFileSearch = null;
   openmindFileSearchRoot = "";
   // The skill store lives under the openmind root; drop the singletons bound to
@@ -520,13 +523,10 @@ function registerWindowStatePersistence(window: BrowserWindow): void {
 }
 
 function createWindow(): void {
-  let devServerUrl: URL | null = null;
-  try {
-    const candidate = process.env.OPENMIND_DEV_SERVER_URL ? new URL(process.env.OPENMIND_DEV_SERVER_URL) : null;
-    if (candidate?.protocol === "http:" || candidate?.protocol === "https:") devServerUrl = candidate;
-  } catch {
-    devServerUrl = null;
-  }
+  const devServerUrl = app.isPackaged
+    ? null
+    : resolveDevServerUrl(process.env.OPENMIND_DEV_SERVER_URL, app.isPackaged);
+  const rendererEntryFile = path.join(APP_ROOT, ".build", "renderer", "index.html");
   const preload = prepareWindowPreload(path.join(__dirname, "preload.js"),
     devServerUrl && !app.isPackaged ? path.join(app.getPath("userData"), "tmp", "preloads") : undefined);
   syncWindowTheme(settings.getPreferences().themeMode);
@@ -614,15 +614,16 @@ function createWindow(): void {
   }
   // 开发模式：OPENMIND_DEV_SERVER_URL 指向 vite dev server（npm run dev）时走热更新，
   // 其余情况始终加载构建产物。
+  registerWindowNavigationGuards(window.webContents, {
+    devServerUrl,
+    rendererEntryFile,
+    openExternal: (url) => shell.openExternal(url)
+  });
   if (devServerUrl) {
     void window.loadURL(devServerUrl.toString());
   } else {
-    void window.loadFile(path.join(APP_ROOT, ".build", "renderer", "index.html"));
+    void window.loadFile(rendererEntryFile);
   }
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
   // The renderer bootstrap owns lazy worker startup after the configuration
   // gate succeeds. Do not create schedulers while onboarding is still active.
 }
